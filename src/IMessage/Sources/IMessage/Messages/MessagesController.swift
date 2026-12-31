@@ -1719,6 +1719,16 @@ isMessagesAppResponsive=\(isMessagesAppResponsive)
         }
     }
 
+    func editGroup(_ id: String, action: String, value: String) async throws {
+        try await withAutomation {
+            guard try await selectThread(id), messagesRecordsSelection(of: id) else {
+                throw ErrorMessage("Cannot verify selected group")
+            }
+            let editor = GroupEditor(pid: app.processIdentifier) { self.messagesRecordsSelection(of: id) }
+            try await editor.apply(action, value)
+        }
+    }
+
     func deleteThread(threadID: String) async throws {
         #if DEBUG
         let startTime = Date()
