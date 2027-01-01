@@ -45,7 +45,8 @@ static NSString *identifier(AX x) { return get(x, @"AXIdentifier"); }
 static NSArray *windows(void) { return get(root, @"AXWindows"); }
 // A short-lived nonce couples the shell’s exact chat ID check to this UI step.
 static BOOL recorded(void) {
-  NSData *blob = [NSData dataWithContentsOfFile:@"watch.private"];
+  NSData *blob =
+      [NSData dataWithContentsOfFile:[p[@"automatic"] boolValue] ? @"auto/lease" : @"watch.private"];
   if (!blob)
     return NO;
   NSDictionary *d = [NSJSONSerialization JSONObjectWithData:blob options:0 error:NULL];
@@ -112,9 +113,31 @@ static NSArray *all(void) { return walk(windows()); }
 static AX mainWin(void) {
   NSMutableArray *wins = [NSMutableArray array];
   for (id w in windows())
-    if ([get(ax(w), @"AXTitle") isEqual:title])
+    if ([get(ax(w), @"AXTitle") isEqual:title] ||
+        ([p[@"automatic"] boolValue] && !title.length && windows().count == 1))
       [wins addObject:w];
   return wins.count == 1 ? ax(wins.firstObject) : NULL;
+}
+// Only compare the enrolled incoming text within the selected transcript. Return no UI content.
+static BOOL containsAnchor(void) {
+  NSString *anchor = p[@"anchor"];
+  if (!anchor.length || !mainWin())
+    return NO;
+  NSMutableArray *items = [NSMutableArray array];
+  for (id e in all())
+    if ([identifier(ax(e)) isEqual:@"TranscriptCollectionView"])
+      [items addObject:e];
+  if (items.count != 1)
+    return NO;
+  for (int i = 0; i < items.count && i < 450; i++) {
+    AX el = ax(items[i]);
+    if ([role(el) isEqual:@"AXTextArea"] && [get(el, @"AXValue") isEqual:anchor])
+      return YES;
+    NSArray *children = get(el, @"AXChildren");
+    if (children && children.count < 250)
+      [items addObjectsFromArray:children];
+  }
+  return NO;
 }
 static BOOL selected(void) { return !app.terminated && mainWin() && recorded(); }
 static void guardSelection(void) {
@@ -202,7 +225,7 @@ static void launch(void) {
       stop("open failed");
     }
     tick(1.2);
-    if (step == 1 && recorded())
+    if (step == 1 && recorded() && ![p[@"automatic"] boolValue])
       break;
   }
 }
@@ -214,6 +237,13 @@ static AX composer(void) {
   return one(a, "no unique composer");
 }
 static AX header(void) {
+  if (!title.length && [p[@"automatic"] boolValue]) {
+    NSMutableArray *a = [NSMutableArray array];
+    for (id e in all())
+      if ([identifier(ax(e)) isEqual:@"ConversationTitle"])
+        [a addObject:e];
+    return one(a, "ambiguous header");
+  }
   return one(find(walk(@[ (__bridge id)mainWin() ]), @[ @"AXButton" ], @[ title ]),
              "no unique title button");
 }
@@ -241,11 +271,19 @@ int main() {
     guid = p[@"guid"];
     title = p[@"title"];
     action = p[@"action"];
-    requireOK(AXIsProcessTrusted() && title.length &&
+    requireOK(AXIsProcessTrusted() && (title.length || [p[@"automatic"] boolValue]) &&
                   [guid rangeOfString:@"^(any|iMessage);[+];chat[0-9]+$"
                               options:NSRegularExpressionSearch]
                           .location == 0,
               "preflight");
+    if ([p[@"automatic"] boolValue]) {
+      NSArray *allowed = @[
+        @"open", @"close", @"contact", @"details", @"edit", @"editor", @"rename", @"emojiPanel",
+        @"searchEmoji", @"chooseEmoji", @"color", @"photo", @"cancelEditor", @"compose", @"clearPreview",
+        @"messages"
+      ];
+      requireOK([allowed containsObject:action], "action unavailable");
+    }
     int pid = [p[@"pid"] intValue];
     if (!pid) {
       requireOK([action isEqual:@"open"], "must open first");
@@ -290,11 +328,120 @@ int main() {
     tick(.3);
     guardSelection();
 
+    if ([p[@"automatic"] boolValue] &&
+        ([@[ @"open", @"details", @"contact", @"compose", @"messages" ] containsObject:action]))
+      requireOK(containsAnchor(), "incoming message not visible");
+    if ([action isEqual:@"compose"]) {
+      AX field = composer();
+      AX entry = ax(get(field, @"AXParent"));
+      NSString *draft = p[@"draft"];
+      requireOK(draft.length && draft.length < 600 && ![draft containsString:@"\uFFFC"], "bad draft");
+      requireOK([identifier(entry) isEqual:@"MessageEntryView"] &&
+                    [get(entry, @"AXChildren") count] == 4 && ![get(field, @"AXValue") length] &&
+                    [get(field, @"AXNumberOfCharacters") integerValue] == 0,
+                "occupied composer");
+      NSAppleEventDescriptor *ev = [NSAppleEventDescriptor
+          appleEventWithEventClass:kInternetEventClass
+                           eventID:kAEGetURL
+                  targetDescriptor:[NSAppleEventDescriptor descriptorWithProcessIdentifier:pid]
+                          returnID:kAutoGenerateReturnID
+                     transactionID:kAnyTransactionID];
+      NSString *encoded = [draft
+          stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.alphanumericCharacterSet];
+      NSString *url =
+          [NSString stringWithFormat:@"imessage:open?groupid=%@&body=%@",
+                                     [guid componentsSeparatedByString:@";"].lastObject, encoded];
+      [ev setParamDescriptor:[NSAppleEventDescriptor descriptorWithString:url]
+                  forKeyword:keyDirectObject];
+      guardSelection();
+      NSError *err = nil;
+      [ev sendEventWithOptions:NSAppleEventSendNeverInteract | NSAppleEventSendNoReply
+                       timeout:5
+                         error:&err];
+      requireOK(err == nil, "could not prepare draft");
+      tick(1.3);
+      requireOK([get(composer(), @"AXValue") isEqual:draft], "draft did not match");
+    }
+    if ([action isEqual:@"clearPreview"]) {
+      AX field = composer();
+      requireOK([get(field, @"AXValue") isEqual:p[@"draft"]] && containsAnchor(), "draft changed");
+      AXUIElementSetAttributeValue(field, kAXFocusedAttribute, kCFBooleanTrue);
+      tick(.2);
+      requireOK([get(root, @"AXFocusedUIElement") isEqual:(__bridge id)field], "draft focus");
+      keyEvent(0, nil, kCGEventFlagMaskCommand);
+      requireOK([get(field, @"AXSelectedText") isEqual:p[@"draft"]], "draft selection");
+      keyEvent(51, nil, 0);
+      tick(.3);
+      requireOK(![get(field, @"AXValue") length], "draft remains");
+    }
+    if ([action isEqual:@"contact"]) {
+      // One private, generated vCard. Never let a message choose a file or a destination.
+      AX field = composer();
+      AX entry = ax(get(field, @"AXParent"));
+      requireOK([identifier(entry) isEqual:@"MessageEntryView"] &&
+                    [get(entry, @"AXChildren") count] == 4 && ![get(field, @"AXValue") length] &&
+                    [get(field, @"AXNumberOfCharacters") integerValue] == 0,
+                "occupied composer");
+      NSURL *file = [NSURL fileURLWithPath:@"auto/Trellis.vcf"];
+      NSData *card = [NSData dataWithContentsOfURL:file];
+      requireOK(card.length && card.length < 512 &&
+                    [card isEqual:[p[@"vcard"] dataUsingEncoding:NSUTF8StringEncoding]],
+                "unexpected card");
+      requireOK(AXUIElementSetAttributeValue(field, kAXFocusedAttribute, kCFBooleanTrue) == 0,
+                "no focus");
+      tick(.3);
+      requireOK([get(root, @"AXFocusedUIElement") isEqual:(__bridge id)field], "lost focus");
+      NSPasteboard *board = NSPasteboard.generalPasteboard;
+      NSInteger serial = board.changeCount;
+      NSMutableArray *backup = [NSMutableArray array];
+      NSUInteger total = 0;
+      for (NSPasteboardItem *source in board.pasteboardItems) {
+        NSPasteboardItem *copy = [[NSPasteboardItem alloc] init];
+        for (NSString *type in source.types) {
+          requireOK(![type containsString:@"ConcealedType"] && ![type containsString:@"TransientType"],
+                    "sensitive pasteboard");
+          NSData *data = [source dataForType:type];
+          total += data.length;
+          requireOK(data && total < 4194304 && [copy setData:data forType:type],
+                    "cannot preserve clipboard");
+        }
+        [backup addObject:copy];
+      }
+      guardSelection();
+      requireOK(board.changeCount == serial, "clipboard changed");
+      [board prepareForNewContentsWithOptions:NSPasteboardContentsCurrentHostOnly];
+      BOOL ready = [board writeObjects:@[ file ]];
+      NSInteger posted = board.changeCount;
+      if (ready && [get(root, @"AXFocusedUIElement") isEqual:(__bridge id)field]) {
+        for (int i = 0; i < 2; i++) {
+          CGEventRef k = CGEventCreateKeyboardEvent(NULL, 9, i == 0);
+          CGEventSetFlags(k, kCGEventFlagMaskCommand);
+          CGEventPostToPid(pid, k);
+          CFRelease(k);
+        }
+        tick(1.3);
+      }
+      BOOL unchanged = board.changeCount == posted;
+      if (unchanged) {
+        [board prepareForNewContentsWithOptions:NSPasteboardContentsCurrentHostOnly];
+        if (backup.count)
+          [board writeObjects:backup];
+      }
+      field = composer();
+      requireOK(ready && unchanged && [get(root, @"AXFocusedUIElement") isEqual:(__bridge id)field] &&
+                    [get(field, @"AXNumberOfCharacters") integerValue] == 2 && containsAnchor(),
+                "unverified card");
+      keyEvent(36, nil, 0);
+      return 0;
+    }
     if ([action isEqual:@"open"]) {
       requireOK(header() != NULL, "missing header");
     }
-    if ([action isEqual:@"details"])
-      press(header());
+    if ([action isEqual:@"details"]) {
+      if (find(all(), @[ @"AXMenuButton" ], @[ @"edit" ]).count == 0)
+        press(header());
+      tick(1.1);
+    }
     if ([@[ @"searchEmoji", @"results", @"chooseEmoji" ] containsObject:action]) {
       // Only the picker may accept more than one selection step. Never repeat Done.
       if ([action isEqual:@"chooseEmoji"])
@@ -381,7 +528,8 @@ int main() {
         for (id e in find(q, @[ @"AXButton", @"AXStaticText" ], nil)) {
           for (NSString *key in @[ @"AXTitle", @"AXDescription", @"AXValue" ]) {
             id value = get(ax(e), key);
-            if ([value isKindOfClass:NSString.class] && [[value lowercaseString] containsString:@"leave"])
+            if ([value isKindOfClass:NSString.class] &&
+                [[value lowercaseString] containsString:@"leave"])
               offersLeave = YES;
           }
         }
@@ -564,7 +712,9 @@ int main() {
           picker = YES;
       requireOK(picker, "unexpected editor");
       AX field = one(find(q, @[ @"AXTextField" ], nil), "ambiguous name");
-      requireOK([get(field, @"AXValue") isEqual:title], "wrong editor title");
+      requireOK([get(field, @"AXValue") isEqual:title] ||
+                    (!title.length && ![get(field, @"AXValue") length]),
+                "wrong editor title");
       printf("editor target matched\n");
       if ([action isEqual:@"cancelEditor"]) {
         press(one(find(q, @[ @"AXButton" ], @[ @"Cancel" ]), "missing cancel"));

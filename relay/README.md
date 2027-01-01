@@ -63,3 +63,7 @@ These routes use Messages accessibility controls and check the local thread afte
 ### Supervised macOS Tahoe adapter
 
 See [the operator guide](tahoe/README.md) for the separate one-shot worker. It uses a second Messages instance and verifies the thread, roster and result. It supports a native emoji with a background color in the photo request when the worker explicitly enables emojiPhotos. The ordinary service keeps this path disabled. The original file upload path remains unverified. Use preview or preview-leave for checks without submitting a change.
+
+### Optional automatic group watcher
+
+The [local group watcher](auto/README.md) handles future incoming texts for explicitly enrolled groups, uses on-device topic selection, and can reply when addressed. It runs as a separate user agent. The Mac needs an unlocked Aqua session for Messages UI actions.
