@@ -79,11 +79,11 @@ private extension Task where Success == Never, Failure == Never {
                 }
 
                 if Task<Never, Never>.isCancelled {
-                    finishTimeout(.failure(Swift.CancellationError()), state: state)
+                    finishTimeout(.failure(_Concurrency.CancellationError()), state: state)
                 }
             }
         } onCancel: {
-            finishTimeout(.failure(Swift.CancellationError()), state: state)
+            finishTimeout(.failure(_Concurrency.CancellationError()), state: state)
         }
     }
 

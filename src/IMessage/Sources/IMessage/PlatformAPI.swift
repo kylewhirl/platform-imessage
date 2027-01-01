@@ -294,7 +294,7 @@ public final class PlatformAPI {
         return try await withMessageSendLock {
             let lastRowID = try await performControllerOperation(
                 name: "sendMessage",
-                retries: quotedMessageID == nil ? 1 : 2,
+                retries: 0, // Pilot: no automatic send retries.
                 prepareAttempt: { try await self.lastMessageRowID() }
             ) { controller in
                 try await controller.sendMessage(

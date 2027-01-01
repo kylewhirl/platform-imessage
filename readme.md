@@ -1,4 +1,5 @@
 # platform-imessage
+> **Trellis fork** — See the [optional local REST and SSE relay](relay/README.md) for setup and experimental group actions. The table below describes upstream.
 
 A standalone Swift library and CLI that lets you and your agents send/receive messages and fully automate iMessage locally on your Mac.
 

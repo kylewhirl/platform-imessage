@@ -254,7 +254,9 @@ struct SettingsView: View {
     }
 }
 
+#if DEBUG && canImport(PreviewsMacros)
 @available(macOS 13, *)
 #Preview {
     SettingsView()
 }
+#endif

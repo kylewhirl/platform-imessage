@@ -89,6 +89,10 @@ class KeyPresser {
     }
 
     /// marks as read/unread on ventura
+    func commandShiftG() throws {
+        try pressMappedKey("g", flags: [.maskCommand, .maskShift], onMainThread: false)
+    }
+
     func commandShiftU(onMainThread: Bool = false) throws {
         try pressMappedKey("u", flags: [.maskCommand, .maskShift], onMainThread: onMainThread)
     }

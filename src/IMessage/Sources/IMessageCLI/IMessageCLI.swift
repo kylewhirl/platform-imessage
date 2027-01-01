@@ -55,9 +55,24 @@ struct IMessageCLI: AsyncParsableCommand {
     @Argument(parsing: .allUnrecognized, help: "Command and command arguments.")
     var commandArgs: [String] = []
 
+    @Flag(name: .long, help: "Read a single command array from stdin for the local relay.")
+    var relayInput = false
+
     mutating func run() async throws {
+        if relayInput {
+            commandArgs = try JSONDecoder().decode([String].self, from: FileHandle.standardInput.readDataToEndOfFile())
+            guard !commandArgs.isEmpty else { throw CLIError("empty relay request") }
+        }
+        if relayInput && commandArgs == ["pilot-status"] {
+            let dataOK = await canAccessMessagesDir()
+            let axOK = MacPermissions.getAuthStatus(.accessibility) == .authorized
+            let automation = MacPermissions.getAuthStatus(.automation).rawValue
+            print("RELAY " + (try encodeJSON(["messagesData": dataOK, "accessibility": axOK, "automation": automation] as [String: Any])))
+            return
+        }
         let selectedOutputFormat = try resolvedOutputFormat()
         let options = RunnerOptions(
+            relay: relayInput,
             commandArgs: commandArgs,
             customDataDir: dataDir,
             keepAlive: stayOpen,
@@ -143,10 +158,7 @@ private enum AuthorizationRequirement: String {
             _ = try? await MacPermissions.askForContactsAccess()
         case .messagesData:
             try? await MacPermissions.askForMessagesDirAccess()
-            if !(await canAccessMessagesDir()) {
-                print("  note: Opening Full Disk Access as a fallback.")
-                MacPermissions.askForFullDiskAccess()
-            }
+            // Pilot: no fallback to broader access.
         case .fullDiskAccess:
             MacPermissions.askForFullDiskAccess()
             _ = await pollAuthorization(timeout: 120) {
@@ -176,6 +188,7 @@ private var automationSettingsHint: String {
 }
 
 private struct RunnerOptions {
+    var relay: Bool = false
     var commandArgs: [String]
     var customDataDir: String?
     var keepAlive: Bool
@@ -330,7 +343,7 @@ private final class Runner {
         _ operation: @escaping (PlatformAPI) async throws -> String?
     ) async throws {
         try await invokeCommand(commandName: commandName, args: args, operation) { [outputFormatter] result in
-            outputFormatter.printJSON(result)
+            if self.options.relay { print("RELAY " + result) } else { outputFormatter.printJSON(result) }
         }
     }
 
@@ -357,7 +370,7 @@ private final class Runner {
 
         let id = String(format: "%05d", nextCallID)
         nextCallID += 1
-        print("[\(id)] call \(commandName) \(outputFormatter.formatLogValue(args))")
+        if !options.relay { print("[\(id)] call \(commandName) \(outputFormatter.formatLogValue(args))") }
 
         let started = Date()
         do {
@@ -441,6 +454,10 @@ private final class Runner {
     }
 
     func printEventJSON(_ json: String) {
+        if options.relay {
+            FileHandle.standardOutput.write(Data(("EVENT " + json + "\n").utf8))
+            return
+        }
         let formatted = outputFormatter.formatJSON(json)
         printConsoleLine("[events \(Date().iso8601Formatted)] \(formatted)")
     }
@@ -514,7 +531,13 @@ private final class Runner {
 
         let context = InvokeContext(command: command, runner: self)
         if !command.requiredAuthorization.isEmpty {
-            try await runPreflightAuthCheck(commandName: command.name, requirements: command.requiredAuthorization)
+            if options.relay {
+                // Never initiate a permission dialog in response to a relay request.
+                let missing = await missingAuthorizationRequirements(command.requiredAuthorization)
+                guard missing.isEmpty else { throw CLIError("Operator authorization required") }
+            } else {
+                try await runPreflightAuthCheck(commandName: command.name, requirements: command.requiredAuthorization)
+            }
             try initializeAPIIfNeeded()
         }
         try await command.execute(args, context)
@@ -589,6 +612,34 @@ private let commandDefinitions: [CommandDefinition] = [
     ) { args, context in
         try requireExactArgs(context.command, args, 0)
         context.printStructuredValue(IMessageHost.isEventWatching)
+    },
+    CommandDefinition(
+        name: "relay-watch",
+        category: .watching,
+        summary: "Stream database events until terminated.",
+        usage: ["relay-watch"],
+        examples: ["relay-watch"],
+        requiredAuthorization: readOnlyAuth
+    ) { _, context in
+        try await context.invoke(args: []) { api in
+            try await context.startEventWatching(api: api)
+            while !Task.isCancelled { try await Task.sleep(nanoseconds: 1_000_000_000) }
+            return nil
+        }
+    },
+    CommandDefinition(
+        name: "group-action",
+        category: .chat,
+        summary: "Experimental English Messages group actions.",
+        usage: ["group-action CHAT_ID rename|add|remove|leave|photo [VALUE]"],
+        examples: ["group-action CHAT_ID rename Team"],
+        requiredAuthorization: mutatingAuth
+    ) { args, context in
+        guard args.count >= 2, args.count == (args[1] == "leave" ? 2 : 3) else { throw CLIError("invalid group action") }
+        try await context.invoke(args: []) { api in
+            try await api.changeGroup(args[0], action: args[1], value: args.count == 3 ? args[2] : "")
+            return try encodeJSON(["verified": true])
+        }
     },
     CommandDefinition(
         name: "start-watching",

@@ -44,11 +44,7 @@ final class MessagesAccessManager: NSObject, NSOpenSavePanelDelegate {
         openPanel.message = "Please grant access to the Messages folder. It should already be selected for you."
         openPanel.directoryURL = expectedURL
         activateApp()
-        if Accessibility.isTrusted() {
-            DispatchQueue.global(qos: .background).async {
-                try? PromptAutomation.confirmDirectoryAccess(buttonTitle: buttonTitle)
-            }
-        }
+        // Pilot: only the operator may confirm this folder dialog.
         let response = if let window = NSApp.mainWindow {
             await openPanel.beginSheetModal(for: window)
         } else {
