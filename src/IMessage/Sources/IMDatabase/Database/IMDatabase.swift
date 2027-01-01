@@ -60,9 +60,8 @@ public final class IMDatabase {
             ? MessagesDirectoryAccess.restoreSavedBookmark(for: messagesDataDirectory)
             : nil
         do {
-            if createIndexes {
-                try Self.createIndexesIfNecessary(in: messagesDataDirectory)
-            }
+            // Pilot: keep chat.db read-only. Sends use Messages, never direct SQL.
+            _ = createIndexes
             self.database = try Database(connecting: chatDatabaseFile(in: messagesDataDirectory).path, flags: .readOnly)
         } catch {
             restoredAccess?.stopAccessingSecurityScopedResource()

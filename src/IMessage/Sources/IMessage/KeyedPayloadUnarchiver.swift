@@ -14,6 +14,7 @@ func unarchiveKeyedPayload(_ plist: Any) -> Any? {
 
 private struct KeyedPayloadUnarchiver {
     let objects: [Any]
+    init(objects: [Any]) { self.objects = objects }
     private var visiting = Set<Int>()
     private var cache: [Int: Any?] = [:]
 

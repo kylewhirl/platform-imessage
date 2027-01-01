@@ -74,3 +74,24 @@ else console.log('RELAY '+JSON.stringify([...args,fs.readFileSync(args[2],'utf8'
   const call=await setup(t,undefined,{cli})
   assert.match(await (await call('/v1/events')).text(),/data: \[\{"id":7\}\]/)
 })
+test('emoji image requests require both feature flags and the canonical chat confirmation', async t=>{
+  const url=base+'/photo'
+  const spec={emoji:'🧪',color:'green',confirm:id}
+  let calls=0
+  const run=async job=>{calls++;return job.args}
+  const locked=await setup(t,run,{emojiPhotos:true})
+  const legacy=await setup(t,run,{groups:true})
+  const call=await setup(t,run,{groups:true,emojiPhotos:true})
+  assert.equal((await locked(url,spec)).status,403)
+  assert.equal((await legacy(url,spec)).status,403)
+  assert.equal((await call(url,{...spec,confirm:'any;+;chat999'})).status,409)
+  for(const invalid of [{emoji:'test'},{emoji:'🧪💚'},{emoji:''},{color:'unknown'},{color:null},{extension:'png'},{base64:'a'}]){
+    assert.equal((await call(url,{...spec,...invalid})).status,400)
+  }
+  assert.equal(calls,0)
+  const good=await call(url,spec)
+  assert.equal(good.status,200)
+  assert.deepEqual((await good.json()).result,['group-action',id,'emoji','🧪','green'])
+  assert.equal((await (await call(url,spec)).json()).duplicate,true)
+  assert.equal(calls,1)
+})

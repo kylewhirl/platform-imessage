@@ -28,7 +28,7 @@ function upload(b,photo){
   if(photo) check(ext==='png'?data.subarray(0,8).toString('hex')==='89504e470d0a1a0a':data[0]===255&&data[1]===216)
   return {ext,data}
 }
-export function route(method,url,b,groups){
+export function route(method,url,b,groups,emojiPhotos=false){
   const [v,kind,id,action,...rest]=url.pathname.slice(1).split('/').map(decodeURIComponent)
   check(v==='v1'&&!rest.length,404)
   const page=['before','after'].filter(k=>url.searchParams.has(k))
@@ -56,6 +56,14 @@ export function route(method,url,b,groups){
   check(groups,403,'experimental group actions disabled')
   check(b.confirm===id,409,'confirm must equal the chat ID')
   const args=['group-action',id,action]
+  if(action==='photo' && ('emoji' in b || 'color' in b)){
+    check(emojiPhotos,403,'emoji photos disabled')
+    check(!('base64' in b || 'extension' in b))
+    const emoji=str(b.emoji,32)
+    check(/^\p{RGI_Emoji}$/v.test(emoji))
+    check(['green','pink','purple','red','orange','cyan'].includes(b.color))
+    return {args:['group-action',id,'emoji',emoji,b.color]}
+  }
   if(action==='photo') return {args,file:upload(b,true)}
   if(action==='rename') args.push(str(b.name,128))
   if(action==='add'||action==='remove') args.push(address(b.member))
@@ -99,7 +107,7 @@ export async function invoke(cli,{args,file}){
   } finally { if(dir) await rm(dir,{recursive:true,force:true}) }
 }
 
-export function relay({token,dbPath,cli,groups=false,run=job=>invoke(cli,job)}){
+export function relay({token,dbPath,cli,groups=false,emojiPhotos=false,run=job=>invoke(cli,job)}){
   check(typeof token==='string'&&/^[\w-]{32,256}$/.test(token),500,'Set RELAY_TOKEN to a random secret of at least 32 characters')
   const db=new DatabaseSync(dbPath)
   db.exec('CREATE TABLE IF NOT EXISTS writes (key TEXT PRIMARY KEY, hash TEXT, status INTEGER, ts INTEGER)')
@@ -147,7 +155,7 @@ export function relay({token,dbPath,cli,groups=false,run=job=>invoke(cli,job)}){
         for await(const chunk of req){raw+=chunk;check(raw.length<=9*1024*1024,413)}
         body=JSON.parse(raw)
       }
-      const job=route(req.method,url,body,groups)
+      const job=route(req.method,url,body,groups,emojiPhotos)
       check(queued<16,429,'queue full')
       const key=req.headers['idempotency-key']
       if(write){

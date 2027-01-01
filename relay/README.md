@@ -59,3 +59,7 @@ These routes use Messages accessibility controls and check the local thread afte
 2. Subscribe to /events and use a test group to check inbound, outbound, duplicate-key handling and file delivery on another device.
 3. Create a test group with three other iMessage users. Try rename and photo, then add and remove a consenting test user. Verify on another device after each action. Leave last. Confirm read-only and mixed-service chats reject edits.
 4. Repeat after Fast User Switching to a different profile and after locking the screen. Recheck after each macOS update. Do not assume that Accessibility is functional in an inactive session.
+
+### Supervised macOS Tahoe adapter
+
+See [the operator guide](tahoe/README.md) for the separate one-shot worker. It uses a second Messages instance and verifies the thread, roster and result. It supports a native emoji with a background color in the photo request when the worker explicitly enables emojiPhotos. The ordinary service keeps this path disabled. The original file upload path remains unverified. Use preview or preview-leave for checks without submitting a change.

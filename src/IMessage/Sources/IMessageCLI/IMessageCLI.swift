@@ -63,6 +63,13 @@ struct IMessageCLI: AsyncParsableCommand {
             commandArgs = try JSONDecoder().decode([String].self, from: FileHandle.standardInput.readDataToEndOfFile())
             guard !commandArgs.isEmpty else { throw CLIError("empty relay request") }
         }
+        if relayInput && commandArgs == ["pilot-status"] {
+            let dataOK = await canAccessMessagesDir()
+            let axOK = MacPermissions.getAuthStatus(.accessibility) == .authorized
+            let automation = MacPermissions.getAuthStatus(.automation).rawValue
+            print("RELAY " + (try encodeJSON(["messagesData": dataOK, "accessibility": axOK, "automation": automation] as [String: Any])))
+            return
+        }
         let selectedOutputFormat = try resolvedOutputFormat()
         let options = RunnerOptions(
             relay: relayInput,
@@ -151,10 +158,7 @@ private enum AuthorizationRequirement: String {
             _ = try? await MacPermissions.askForContactsAccess()
         case .messagesData:
             try? await MacPermissions.askForMessagesDirAccess()
-            if !(await canAccessMessagesDir()) {
-                print("  note: Opening Full Disk Access as a fallback.")
-                MacPermissions.askForFullDiskAccess()
-            }
+            // Pilot: no fallback to broader access.
         case .fullDiskAccess:
             MacPermissions.askForFullDiskAccess()
             _ = await pollAuthorization(timeout: 120) {
@@ -527,7 +531,13 @@ private final class Runner {
 
         let context = InvokeContext(command: command, runner: self)
         if !command.requiredAuthorization.isEmpty {
-            try await runPreflightAuthCheck(commandName: command.name, requirements: command.requiredAuthorization)
+            if options.relay {
+                // Never initiate a permission dialog in response to a relay request.
+                let missing = await missingAuthorizationRequirements(command.requiredAuthorization)
+                guard missing.isEmpty else { throw CLIError("Operator authorization required") }
+            } else {
+                try await runPreflightAuthCheck(commandName: command.name, requirements: command.requiredAuthorization)
+            }
             try initializeAPIIfNeeded()
         }
         try await command.execute(args, context)
